@@ -609,6 +609,7 @@ document.getElementById('appScreen').innerHTML=`
     <button class="btn-t bt-ghost" onclick="goBack()">←</button>
     <button class="btn-t bt-green" onclick="openModal()">📊</button>
     <button class="btn-t bt-blue" onclick="exportCSV()">↓</button>
+    <button class="btn-t" onclick="syncAllLeads()" style="background:rgba(22,163,74,.12);border:1px solid rgba(22,163,74,.25);color:#16A34A;font-size:13px" title="Sync All to Google Sheets">⇪</button>
   </div>
 </div>
 <div class="search-bar">
@@ -620,7 +621,7 @@ document.getElementById('appScreen').innerHTML=`
   <div class="tab on" id="tab-today" onclick="switchTab('today')">📅 Today <span class="tbadge tbadge-warn" id="tbToday">0</span></div>
   <div class="tab" id="tab-leads" onclick="switchTab('leads')">🔍 Leads <span class="tbadge" id="tbLeads">0</span></div>
   <div class="tab" id="tab-pipeline" onclick="switchTab('pipeline')">📋 Pipeline <span class="tbadge" id="tbPipeline">0</span></div>
-  <div class="tab" id="tab-analytics" onclick="switchTab('analytics')">📊 Analytics</div>
+  <div class="tab" id="tab-analytics" onclick="switchTab('analytics')" style="max-width:48px;padding:0 8px">📊</div>
 </div>
 <div class="stats-bar" id="statsBar" style="display:none">
   <div class="stat"><div class="stat-n" id="sTotal">0</div><div class="stat-l">Total</div></div>
@@ -1127,6 +1128,15 @@ async function runSearch(force=false){
   }
   if(srcEstate&&selEstates.length){prog(42,'ESTATE SEARCH');log('Estate directories...','est');estateLeads=await searchEstates(city,sector);log(`Estates: ${estateLeads.length} found`,'ok');}
   let combined=dedup([...mapsLeads,...estateLeads]);
+  // Remove Plus Code results (no real business name) e.g. "J94H+6PJ"
+  combined=combined.filter(function(b){
+    var nm=(b.name||'').trim();
+    if(!nm)return false;
+    // Plus codes: 4-6 alphanumeric chars + "+" + more chars (e.g. J94H+6PJ)
+    if(/^[A-Z0-9]{3,6}\+[A-Z0-9]{2,}$/.test(nm))return false;
+    return true;
+  });
+  log('After name filter: '+combined.length+' named businesses','ok');
   log(`Combined: ${combined.length} unique leads`,'ok');
   if(!combined.length){prog(100,'NO RESULTS');log('No businesses found. Try different sector/area.','er');await sleep(400);document.getElementById('progWrap').style.display='none';document.getElementById('emptyState').style.display='block';document.getElementById('goBtn').disabled=false;document.getElementById('goBtn').textContent='GO';return;}
   // CONSOLIDATED SCORING (1 call per batch of 8)
@@ -1163,20 +1173,21 @@ async function runSearch(force=false){
 // ─── MAPS ────────────────────────────────────────────────────
 function geoCity(q){return new Promise(r=>{geocoder.geocode({address:q},(res,s)=>r(s==='OK'&&res[0]?res[0].geometry.location:null));});}
 function searchPlaces(query,loc){return new Promise(r=>{const all=[];function pg(results,status,pagination){if(status===google.maps.places.PlacesServiceStatus.OK&&results){results.forEach(p=>all.push({name:p.name,address:p.formatted_address||p.vicinity||'',rating:p.rating||null,totalRatings:p.user_ratings_total||0,placeId:p.place_id,phone:'',website:'',source:'MAPS',contacts:[],emails:[],dm:null}));if(pagination?.hasNextPage&&all.length<60)setTimeout(()=>pagination.nextPage(),500);else r(all);}else r(all);}placesService.textSearch({query,location:loc,radius:50000},pg);});}
-async function fetchDetails(places){for(let i=0;i<places.length;i++){try{const d=await getDetail(places[i].placeId);places[i].phone=d.phone;places[i].website=d.website;places[i].totalRatings=d.reviewCount||places[i].totalRatings;places[i].rating=d.rating||places[i].rating;if(d.lat)places[i].lat=d.lat;
+async function fetchDetails(places){for(let i=0;i<places.length;i++){try{const d=await getDetail(places[i].placeId);places[i].phone=d.phone;places[i].website=d.website;places[i].totalRatings=d.reviewCount||places[i].totalRatings;places[i].rating=d.rating||places[i].rating;if(d.lat)places[i].lat=d.lat;if(d.name)places[i].name=d.name;
       if(d.lng)places[i].lng=d.lng;
       if(d.phone){
         places[i].phone=d.phone;
         places[i].contacts=[{number:d.phone,type:'Main',source:'Google Maps',confidence:'Verified',verified:true}];
       }}catch(e){}if((i+1)%10===0)prog(30+((i/places.length)*10),`Details ${i+1}/${places.length}`);await sleep(80);}return places;}
-function getDetail(placeId){return new Promise(r=>{placesService.getDetails({placeId,fields:['formatted_phone_number','website','user_ratings_total','rating','geometry','international_phone_number','address_components']},(res,s)=>{r(s===google.maps.places.PlacesServiceStatus.OK&&res?{
+function getDetail(placeId){return new Promise(r=>{placesService.getDetails({placeId,fields:['name','formatted_phone_number','website','user_ratings_total','rating','geometry','international_phone_number','address_components']},(res,s)=>{r(s===google.maps.places.PlacesServiceStatus.OK&&res?{
+  name:res.name||'',
   phone:res.formatted_phone_number||res.international_phone_number||'',
   website:res.website||'',
   reviewCount:res.user_ratings_total||0,
   rating:res.rating||null,
   lat:res.geometry?.location?.lat()||null,
   lng:res.geometry?.location?.lng()||null
-}:{phone:'',website:'',lat:null,lng:null});});});
+}:{name:'',phone:'',website:'',lat:null,lng:null});});});
 }
 
 // ─── ESTATE SEARCH ───────────────────────────────────────────
@@ -1471,10 +1482,8 @@ function renderLeads(){
     const card=document.createElement('div');card.className=`card ${pr}`;card.style.animationDelay=(idx*.06)+'s';
     card.innerHTML=`
     <div class="card-head"><div class="card-row1"><div style="flex:1"><div class="biz-name">${lead.name}</div><div class="biz-badges">${pr==='HOT'?'<span class="badge b-hot" style="background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.25);color:#EF4444">🔴 Call Today</span>':pr==='HIGH'?'<span class="badge" style="background:rgba(16,185,129,.08);border:1px solid rgba(16,185,129,.2);color:#10B981">🟢 This Week</span>':pr==='MEDIUM'?'<span class="badge" style="background:rgba(59,130,246,.08);border:1px solid rgba(59,130,246,.2);color:#3B82F6">🔵 Later</span>':'<span class="badge" style="background:#F1F5F9;border:1px solid #DDE3EC;color:#64748B">⚪ Skip</span>'}${src}${lead.solarDetected?'<span class="badge b-solar" style="background:rgba(245,158,11,.1);border-color:rgba(245,158,11,.2);color:#F59E0B">⚡ BESS Opp</span>':''}${lead.expansionPossible?'<span class="badge b-expand">🔋 Expand</span>':''}</div>${lead.killReason?`<div class="kill-badge">⛔ ${lead.killReason}</div>`:''}</div>${scoreHTML}</div>
-    <div class="tags"><span class="tag tag-loc">📍 ${(lead.address||'').substring(0,40)}</span>${lead.rating?`<span class="tag tag-rating">⭐ ${lead.rating}${lead.totalRatings?' ('+lead.totalRatings+')':''}</span>`:''}${lead.systemSize?`<span class="tag tag-bill">☀️ ${lead.systemSize}</span>`:''}${lead.monthlyBill?`<span class="tag tag-bill">💡 ${lead.monthlyBill}</span>`:''}</div>
-    ${lead.reason?`<div class="reason">${lead.reason}</div>`:''}</div>
-    <div class="intel-strip"><span class="i-chip ${sc==='HIGH'?'ic-hi-spend':'ic-md-spend'}">💰 ${sc}</span><span class="i-chip ${dr==='HIGH'?'ic-hi-dr':'ic-md-dr'}">✅ ${dr}</span>${lead.competitiveGap?`<span class="i-chip ic-gap">🎯 ${lead.competitiveNote||''}</span>`:''}</div>
-    <div class="acc"><div class="acc-hdr open" onclick="toggleAcc(this)"><span class="acc-title ct-title-color">📞 Contacts</span><div class="acc-right"><span class="acc-count">${contacts.length}</span><span class="acc-chevron">▼</span></div></div><div class="acc-body">${contacts.length?contacts.map(c=>`<div class="contact-item"><div class="ct-left"><div><div class="ct-num">${c.number}</div><div class="ct-type">${c.source==='Google Maps'?'<span style="color:#10B981;font-weight:700">✓ Maps</span>':c.source==='Website'?'<span style="color:#3B82F6;font-weight:700">✓ Website</span>':c.confidence==='Verified'?'<span style="color:#3B82F6">✓ Dir</span>':'<span style="color:#F59E0B">~ Unverified</span>'} · ${c.type}</div></div></div><div class="ct-btns"><a class="btn-call" href="tel:${c.number}">📞</a><a class="btn-wa-s" href="${buildWA(lead,null,c.number)||'#'}" target="_blank">💬</a></div></div>`).join(''):'<div class="no-ct">No contacts yet</div>'}${(lead.emails?.length)?`<div style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px">${lead.emails.map(e=>`<div class="contact-item"><div class="ct-left"><div class="ct-num" style="color:var(--sky);font-size:11px">✉️ ${e.address}</div></div><div class="ct-btns"><a class="btn-call" style="color:var(--sky);background:var(--skyg)" href="mailto:${e.address}">✉️</a></div></div>`).join('')}</div>`:''}<button class="btn-find-more" id="mc${gi}" onclick="findMoreNow(allLeads[${gi}],${gi})">🔍 Find More</button></div></div>
+    <div class="tags"><span class="tag tag-loc">📍 ${(lead.address||'').substring(0,38)}</span>${lead.monthlyBill?`<span class="tag tag-bill">💡 ${lead.monthlyBill}</span>`:''} ${lead.systemSize?`<span class="tag tag-bill">☀️ ${lead.systemSize}</span>`:''}</div></div>
+    <div class="acc"><div class="acc-hdr" onclick="toggleAcc(this)"><span class="acc-title ct-title-color">📞 Contacts</span><div class="acc-right"><span class="acc-count">${contacts.length}</span><span class="acc-chevron">▼</span></div></div><div class="acc-body">${contacts.length?contacts.map(c=>`<div class="contact-item"><div class="ct-left"><div><div class="ct-num">${c.number}</div><div class="ct-type">${c.source==='Google Maps'?'<span style="color:#10B981;font-weight:700">✓ Maps</span>':c.source==='Website'?'<span style="color:#3B82F6;font-weight:700">✓ Website</span>':c.confidence==='Verified'?'<span style="color:#3B82F6">✓ Dir</span>':'<span style="color:#F59E0B">~ Unverified</span>'} · ${c.type}</div></div></div><div class="ct-btns"><a class="btn-call" href="tel:${c.number}">📞</a><a class="btn-wa-s" href="${buildWA(lead,null,c.number)||'#'}" target="_blank">💬</a></div></div>`).join(''):'<div class="no-ct">No contacts yet</div>'}${(lead.emails?.length)?`<div style="margin-top:8px;border-top:1px solid var(--border);padding-top:8px">${lead.emails.map(e=>`<div class="contact-item"><div class="ct-left"><div class="ct-num" style="color:var(--sky);font-size:11px">✉️ ${e.address}</div></div><div class="ct-btns"><a class="btn-call" style="color:var(--sky);background:var(--skyg)" href="mailto:${e.address}">✉️</a></div></div>`).join('')}</div>`:''}<button class="btn-find-more" id="mc${gi}" onclick="findMoreNow(allLeads[${gi}],${gi})">🔍 Find More</button></div></div>
     <div class="acc"><div class="acc-hdr" onclick="toggleAcc(this)"><span class="acc-title dm-title-color">👤 Decision Maker</span><div class="acc-right"><button class="btn-sm btn-dm" id="dmb${gi}" onclick="event.stopPropagation();findDMNow(allLeads[${gi}],${gi})">${lead.dm?.name?'🔄':'🔍'}</button><span class="acc-chevron">▼</span></div></div><div class="acc-body"><div id="dmr${gi}">${lead.dm?.name?renderDMStr(lead.dm,lead):'<span class="dm-empty">Click 🔍</span>'}</div></div></div>
     ${enBESS&&lead.bessPriority&&lead.bessPriority!=='LOW'?`<div class="acc"><div class="acc-hdr" onclick="toggleAcc(this)"><span class="acc-title bess-title-color">⚡ BESS</span><div class="acc-right"><span class="bess-pri ${lead.bessPriority==='HIGH'?'bess-hi-badge':'bess-lo-badge'}">${lead.bessPriority}</span><span class="acc-chevron">▼</span></div></div><div class="acc-body">${lead.bessSize&&lead.bessSize!=='N/A'?`<div class="bess-size">${lead.bessSize}</div>`:''}<div class="bess-body">${lead.bessReason||''}</div><div class="bess-peak">⏰ Peak ${CONFIG.solar.peakHours}: ${CONFIG.solar.peakTariff}</div></div></div>`:''}
     <div class="acc"><div class="acc-hdr" onclick="toggleAcc(this)"><span class="acc-title prop-title-color">📊 ROI</span><div class="acc-right"><button class="btn-gen btn-gen-prop" id="ppb${gi}" onclick="event.stopPropagation();genProposalNow(allLeads[${gi}],${gi})">${lead.proposal?'🔄':'Calculate'}</button><span class="acc-chevron">▼</span></div></div><div class="acc-body"><div id="ppr${gi}">${lead.proposal?renderPropHTML(lead.proposal,lead):'<span class="empty-state">Click Calculate</span>'}</div></div></div>
@@ -1508,7 +1517,41 @@ function buildWA(lead,dm,phone){const p=(phone||'').replace(/[^0-9]/g,'');if(!p)
 function buildBESSWA(lead,phone){const p=(phone||'').replace(/[^0-9]/g,'');if(!p)return null;const msg=`${CONFIG.messaging.greeting}!\n\n${CONFIG.business.name} — Solar + Battery.\n\n⚡ ${lead.bessSize||'Custom'} battery + ☀️ ${lead.systemSize||'Custom'} solar\n✅ Zero loadshedding\n✅ Peak savings (${CONFIG.solar.peakHours})\n\nFREE feasibility study?\n\n${CONFIG.messaging.closing}.`;const num=p.startsWith('0')?p.substring(1):p;return`https://wa.me/${CONFIG.phone.countryCode}${num}?text=${encodeURIComponent(msg)}`;}
 
 // ─── SHEETS/ALERTS ───────────────────────────────────────────
-async function syncSheets(leads){if(!sheetsUrl)return;for(const l of leads){try{fetch(sheetsUrl,{method:'POST',mode:'no-cors',body:JSON.stringify({name:l.name,phone:l.contacts?.[0]?.number||l.phone||'',emails:(l.emails||[]).map(e=>e.address).join(', '),website:l.website||'',score:l.score,priority:l.priority,systemSize:l.systemSize||'',monthlyBill:l.monthlyBill||'',bessPriority:l.bessPriority||'',dmName:l.dm?.name||'',status:getStatus(l),rep:repName,source:l.source})}).catch(()=>{});}catch(e){}await sleep(400);}toast(`📊 ${leads.length} leads → Sheets`);}
+async function syncSheets(leads){
+  if(!sheetsUrl||!leads||!leads.length)return;
+  const BATCH=50;
+  let saved=0;
+  for(let i=0;i<leads.length;i+=BATCH){
+    const batch=leads.slice(i,i+BATCH);
+    const rows=batch.map(l=>({
+      name:l.name||'',phone:l.contacts?.[0]?.number||l.phone||'',
+      phoneSource:l.contacts?.[0]?.source||'',
+      verified:l.contacts?.some(c=>c.confidence==='Verified')?'Yes':'No',
+      website:l.website||'',score:l.score||60,priority:l.priority||'MEDIUM',
+      systemSize:l.systemSize||'',monthlyBill:l.monthlyBill||'',
+      bessPriority:l.bessPriority||'LOW',dmName:l.dm?.name||'',
+      dmRole:l.dm?.role||'',status:getStatus(l)||'New',
+      solarStatus:l.solarDetected?'HasSolar':'Unknown',
+      industry:l.industry||'',city:l.city||'',rep:repName,source:l.source||'MAPS'
+    }));
+    try{
+      fetch(sheetsUrl,{method:'POST',mode:'no-cors',
+        body:JSON.stringify({action:'saveLeads',leads:rows})
+      }).catch(()=>{});
+      saved+=batch.length;
+    }catch(e){}
+    prog(90+(i/leads.length*8),'Saving to Sheets '+saved+'/'+leads.length+'...');
+    await sleep(800);
+  }
+  toast('📊 '+saved+' leads → Sheets');
+}
+async function syncAllLeads(){
+  if(!sheetsUrl){openModal();return;}
+  if(!allLeads.length){toast('No leads to sync','er');return;}
+  toast('📊 Syncing '+allLeads.length+' leads...');
+  await syncSheets(allLeads);
+  toast('✅ All '+allLeads.length+' leads synced!');
+}
 async function saveOne(lead,status){if(!sheetsUrl){openModal();return;}try{fetch(sheetsUrl,{method:'POST',mode:'no-cors',body:JSON.stringify({name:lead.name,phone:lead.contacts?.[0]?.number||'',emails:(lead.emails||[]).map(e=>e.address).join(', '),website:lead.website||'',score:lead.score,priority:lead.priority,systemSize:lead.systemSize||'',monthlyBill:lead.monthlyBill||'',bessPriority:lead.bessPriority||'',dmName:lead.dm?.name||'',status:status||getStatus(lead),rep:repName,source:lead.source})}).catch(()=>{});toast('📊 Saved');}catch(e){toast('Error',true);}}
 function sendAlert(lead,city){if(!enAlert||!alertEmail)return;const s=encodeURIComponent(`🔥 HOT: ${lead.name}`),b=encodeURIComponent(`HOT LEAD — ${CONFIG.business.name} v11\n\n${lead.name}\n${lead.address||city}\n📞 ${lead.contacts?.[0]?.number||'—'}\nScore: ${lead.score} | ${lead.systemSize||''}\n\n${lead.reason||''}`);window.open(`mailto:${alertEmail}?subject=${s}&body=${b}`);}
 
