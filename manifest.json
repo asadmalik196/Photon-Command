@@ -1,0 +1,25 @@
+{
+  "name": "Photon Sales Command Center",
+  "short_name": "Photon",
+  "description": "C&I Solar Lead Intelligence Platform by Photon Engineering Realm",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#06080C",
+  "theme_color": "#D4AF37",
+  "orientation": "portrait-primary",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
